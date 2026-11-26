@@ -1,0 +1,40 @@
+*.iml
+.gradle
+.kotlin/
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Configuracoes locais e segredos (gerados via scripts/setup-couple.mjs ou baixados do Firebase)
+app/google-services.json
+.firebaserc
+firestore.rules
+storage.rules
+couple.config.local.json
+*.jks
+*.keystore
+keystore.properties
+
+# Modulo Open Finance (Meu Pluggy)
+sync-pluggy/node_modules/
+sync-pluggy/.env
+sync-pluggy/.env.local
+sync-pluggy/service-account*.json
+
+# Arquivos pessoais de gestao e rascunhos locais
+_trabalho/
+/loading-preview.html
+/Logo.jpg
+/M-Loading.png
+/S-Loading.png

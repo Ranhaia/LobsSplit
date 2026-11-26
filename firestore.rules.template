@@ -1,0 +1,827 @@
+rules_version = '2';
+
+// ============================================================================
+// TEMPLATE VERSIONADO DE REGRAS DO FIRESTORE (`firestore.rules.template`)
+// ============================================================================
+// Gere o arquivo local `firestore.rules` (NUNCA commitar no Git) executando:
+//   node scripts/setup-couple.mjs
+// Apos gerar `firestore.rules`, implante com:
+//   npx -y firebase-tools@latest deploy --only firestore:rules
+// ============================================================================
+
+// ============================================================================
+// Assumed Data Model (ARCHITECTURE.md + domain/model/FinancialModels.kt)
+// ============================================================================
+//
+// Collection: households
+// Document ID: {householdId} (alphanumeric, '-' or '_', 1..128 chars)
+// Document fields (settings root doc):
+//   - memberUids: list<string> (required, 1..2 UIDs, each 1..128 chars)
+//   - memberEmails: list<string> (required, 1..2 valid emails, each <= 120 chars)
+//   - memberNames: map<string, string> (optional/nullable, keys subset of memberUids, values 1..60 chars)
+//   - currency: string (required, must be "BRL")
+//
+// Subcollection: households/{householdId}/accounts
+// Document ID: {accountId} (1..128 chars)
+// Fields:
+//   - name: string (required, 1..80 chars)
+//   - institutionName: string (required, 1..80 chars)
+//   - type: string (required, "CHECKING" | "SAVINGS" | "CASH")
+//   - ownerUid: string (required, 1..128 chars, spouse UID or "SHARED")
+//   - balanceCents: int (required, -100000000000..100000000000)
+//   - includeInRealBalance: bool (required)
+//   - source: string (required, "MANUAL" | "PLUGGY")
+//   - pluggyItemId: string (optional/nullable, 1..128 chars)
+//   - pluggyAccountId: string (optional/nullable, 1..128 chars)
+//   - pluggyOwnerSlot: string (optional/nullable, "CPF1" | "CPF2")
+//   - lastSyncedAt: timestamp (optional/nullable)
+//
+// Subcollection: households/{householdId}/creditCards
+// Document ID: {cardId} (1..128 chars)
+// Fields:
+//   - name: string (required, 1..80 chars)
+//   - institutionName: string (required, 1..80 chars)
+//   - lastFourDigits: string (optional/nullable, exactly 4 digits ^[0-9]{4}$)
+//   - subCards: list<map> (optional/nullable, max 10 items, each { label: string(1..50), lastFourDigits: string(4 digits) })
+//   - ownerUid: string (required, 1..128 chars)
+//   - closingDay: int (required, 1..31)
+//   - dueDay: int (required, 1..31)
+//   - limitCents: int (required, 0..100000000000)
+//   - currentInvoiceId: string (optional/nullable, 1..128 chars)
+//   - source: string (required, "MANUAL" | "PLUGGY")
+//   - pluggyItemId: string (optional/nullable, 1..128 chars)
+//   - pluggyAccountId: string (optional/nullable, 1..128 chars)
+//   - pluggyOwnerSlot: string (optional/nullable, "CPF1" | "CPF2")
+//   - isActive: bool (required)
+//   - includeClosingDayAsOpen: bool (optional/nullable)
+//
+// Subcollection: households/{householdId}/invoices
+// Document ID: {invoiceId} (1..128 chars, e.g. "{cardId}_2026-12")
+// Fields:
+//   - cardId: string (required, immutable, 1..128 chars)
+//   - monthKey: string (required, immutable, "YYYY-MM")
+//   - closingDate: timestamp (required)
+//   - dueDate: timestamp (required)
+//   - totalCents: int (required, 0..100000000000)
+//   - status: string (required, "OPEN" | "CLOSED" | "PAID")
+//   - paidTransactionId: string (optional/nullable, 1..128 chars)
+//   - source: string (optional/nullable, "CALCULATED" | "PLUGGY")
+//
+// Subcollection: households/{householdId}/scheduledBills
+// Document ID: {billId} (1..128 chars)
+// Fields:
+//   - title: string (required, 1..120 chars)
+//   - direction: string (required, "EXPENSE" | "INCOME")
+//   - amountCents: int (required, 0..100000000000)
+//   - dueDate: timestamp (required)
+//   - status: string (required, "PLANNED" | "PAID" | "RECONCILED" | "SKIPPED")
+//   - barcode: string (optional/nullable, 0..300 chars)
+//   - attachmentStoragePath: string (optional/nullable, scoped to households/{householdId}/attachments/*, <= 500 chars)
+//   - accountId: string (optional/nullable, 1..128 chars)
+//   - recurrenceRule: string (required, "NONE" | "MONTHLY" | "INSTALLMENT")
+//   - recurrenceGroupId: string (optional/nullable, 1..128 chars)
+//   - installmentNumber: int (optional/nullable, 1..360; required if recurrenceRule == "INSTALLMENT")
+//   - installmentTotal: int (optional/nullable, 1..360; required if recurrenceRule == "INSTALLMENT")
+//   - tags: list<string> (required, max 15 items, each 1..32 chars)
+//   - createdByUid: string (required, immutable, == request.auth.uid on create)
+//   - paidAt: timestamp (optional/nullable)
+//   - reconciledTransactionId: string (optional/nullable, 1..128 chars)
+//
+// Subcollection: households/{householdId}/transactions
+// Document ID: {txId} (1..128 chars)
+// Fields:
+//   - title: string (required, 1..120 chars)
+//   - direction: string (required, "EXPENSE" | "INCOME" | "TRANSFER")
+//   - paymentMethod: string (required, "DEBIT_PIX" | "CREDIT_CARD" | "CASH" | "BOLETO")
+//   - amountCents: int (required, 0..100000000000)
+//   - date: timestamp (required)
+//   - accountId: string (optional/nullable, 1..128 chars)
+//   - cardId: string (optional/nullable, 1..128 chars)
+//   - subCardLastFour: string (optional/nullable, exactly 4 digits ^[0-9]{4}$)
+//   - invoiceId: string (optional/nullable, 1..128 chars)
+//   - scheduledBillId: string (optional/nullable, 1..128 chars)
+//   - attachmentStoragePath: string (optional/nullable, scoped to households/{householdId}/attachments/*, <= 500 chars)
+//   - tags: list<string> (required, max 15 items, each 1..32 chars)
+//   - notes: string (optional/nullable, 0..500 chars)
+//   - createdByUid: string (required, immutable, == request.auth.uid on create)
+//   - source: string (required, "MANUAL" | "PLUGGY" | "NOTIFICATION_AI")
+//   - pluggyTransactionId: string (optional/nullable, 1..128 chars)
+//   - createdAt: timestamp (required, immutable, <= request.time + 5m)
+//
+// Subcollection: households/{householdId}/goals
+// Document ID: {goalId} (1..128 chars)
+// Fields:
+//   - title: string (required, 1..100 chars)
+//   - targetCents: int (required, 1..100000000000)
+//   - currentCents: int (required, 0..100000000000)
+//   - linkedAccountId: string (optional/nullable, 1..128 chars)
+//   - deductFromFreeBalance: bool (required)
+//   - targetDate: timestamp (optional/nullable)
+//   - isCompleted: bool (required)
+//
+// Subcollection: households/{householdId}/personalDebts
+// Document ID: {debtId} (1..128 chars)
+// Fields:
+//   - personName: string (required, 1..80 chars)
+//   - title: string (required, 1..120 chars)
+//   - direction: string (required, "RECEIVABLE" | "PAYABLE")
+//   - amountCents: int (required, 1..100000000000)
+//   - settledCents: int (required, 0..amountCents)
+//   - expectedDate: timestamp (optional/nullable)
+//   - status: string (required, "OPEN" | "SETTLED")
+//   - tags: list<string> (required, max 15 items, each 1..32 chars)
+//   - notes: string (optional/nullable, 0..300 chars)
+//   - linkedTransactionId: string (optional/nullable, 1..128 chars)
+//   - createdByUid: string (required, immutable, == request.auth.uid on create)
+//   - createdAt: timestamp (required, immutable, <= request.time + 5m)
+//
+// Subcollection: households/{householdId}/debtPeople
+// Document ID: {personId} (1..128 chars)
+// Fields:
+//   - name: string (required, 1..80 chars)
+//   - notes: string (optional/nullable, 0..200 chars)
+//   - createdByUid: string (required, immutable, == request.auth.uid on create)
+//   - createdAt: timestamp (required, immutable, <= request.time + 5m)
+//
+// Subcollection: households/{householdId}/fiscalReceipts
+// Document ID: {receiptId} (1..128 chars)
+// Fields:
+//   - accessKey: string (optional/nullable, 1..64 chars)
+//   - sourceType: string (required, "NFCE" | "SAT" | "MANUAL_LINK")
+//   - rawQrContent: string (required, 1..1000 chars)
+//   - merchantName: string (required, 1..120 chars)
+//   - merchantCnpj: string (optional/nullable, 1..20 chars)
+//   - issueDate: timestamp (required)
+//   - totalCents: int (required, 1..100000000000)
+//   - itemsCount: int (required, 0..500)
+//   - items: list<map> (required, max 80 items; first 2 items validated for { name: string(1..120), quantityText: string(0..32), totalCents: int >= 0 })
+//   - linkedTransactionId: string (optional/nullable, 1..128 chars)
+//   - tags: list<string> (required, max 15 items, each 1..32 chars)
+//   - createdByUid: string (required, immutable, == request.auth.uid on create)
+//   - createdAt: timestamp (required, immutable, <= request.time + 5m)
+//
+// Subcollection: households/{householdId}/syncStatus
+// Document ID: {slot} ("CPF1" | "CPF2")
+// Access: Client read-only. Cloud Functions write via Firebase Admin SDK.
+// Fields:
+//   - lastAttemptAt: timestamp
+//   - lastSuccessAt: timestamp?
+//   - status: "IDLE" | "SYNCING" | "SUCCESS" | "ERROR"
+//   - activeItemsCount: int
+//   - errorMessage: string?
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Whitelist configurada com os 2 e-mails verificados do casal (sincronizada com storage.rules).
+    function isCoupleMember() {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          "{{COUPLE_EMAIL_1}}",
+          "{{COUPLE_EMAIL_2}}"
+        ];
+    }
+
+    function isValidDocId(docId) {
+      return docId is string
+        && docId.size() >= 1
+        && docId.size() <= 128
+        && docId.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isCreatedByAuthUser() {
+      return request.resource.data.createdByUid == request.auth.uid;
+    }
+
+    function isCreatedByNotModified() {
+      return areImmutableFieldsUnchanged(['createdByUid']);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    function isStrLen(val, minLen, maxLen) {
+      return val is string
+        && val.size() >= minLen
+        && val.size() <= maxLen;
+    }
+
+    function isNullableString(field, minLen, maxLen) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is string
+          && request.resource.data[field].size() >= minLen
+          && request.resource.data[field].size() <= maxLen);
+    }
+
+    function isNullableEnum(field, allowedValues) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is string
+          && request.resource.data[field] in allowedValues);
+    }
+
+    function isNullableBool(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || request.resource.data[field] is bool;
+    }
+
+    function isNullableTimestamp(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || request.resource.data[field] is timestamp;
+    }
+
+    function isNullableIntRange(field, minVal, maxVal) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is int
+          && request.resource.data[field] >= minVal
+          && request.resource.data[field] <= maxVal);
+    }
+
+    // Valores monetarios devem ser sempre inteiros (Long em centavos), nunca float/double.
+    function isValidCents(value) {
+      return value is int
+        && value >= -100000000000
+        && value <= 100000000000;
+    }
+
+    function isValidNonNegativeCents(value) {
+      return value is int
+        && value >= 0
+        && value <= 100000000000;
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 120
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isNullableFourDigits(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is string
+          && request.resource.data[field].matches('^[0-9]{4}$'));
+    }
+
+    // Garante que anexos fiquem estritamente dentro do diretorio do household no Storage.
+    function isValidStorageAttachmentPath(field, householdId) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is string
+          && request.resource.data[field].size() >= 1
+          && request.resource.data[field].size() <= 500
+          && !request.resource.data[field].matches('.*\\.\\..*')
+          && request.resource.data[field].split('/').size() >= 4
+          && request.resource.data[field].split('/')[0] == 'households'
+          && request.resource.data[field].split('/')[1] == householdId
+          && request.resource.data[field].split('/')[2] == 'attachments'
+          && request.resource.data[field].split('/')[3].size() >= 1);
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128;
+    }
+
+    function isValidUidList(uids) {
+      return uids is list
+        && uids.size() >= 1
+        && uids.size() <= 2
+        && isValidUid(uids[0])
+        && (uids.size() <= 1 || isValidUid(uids[1]));
+    }
+
+    function isValidEmailList(emails) {
+      return emails is list
+        && emails.size() >= 1
+        && emails.size() <= 2
+        && isValidEmail(emails[0])
+        && (emails.size() <= 1 || isValidEmail(emails[1]));
+    }
+
+    function isValidMemberNameEntry(names, uid) {
+      return !(uid in names)
+        || (names[uid] is string
+          && names[uid].size() >= 1
+          && names[uid].size() <= 60);
+    }
+
+    function isValidMemberNames(names, uids) {
+      return names is map
+        && names.size() <= 2
+        && names.keys().hasOnly(uids)
+        && isValidMemberNameEntry(names, uids[0])
+        && (uids.size() <= 1 || isValidMemberNameEntry(names, uids[1]));
+    }
+
+    function isValidTag(tag) {
+      return tag is string && tag.size() >= 1 && tag.size() <= 32;
+    }
+
+    function isValidTagListItems(tags) {
+      let len = tags.size();
+      return len <= 15
+        && (len <= 0 || isValidTag(tags[0]))
+        && (len <= 1 || isValidTag(tags[1]))
+        && (len <= 2 || isValidTag(tags[2]))
+        && (len <= 3 || isValidTag(tags[3]))
+        && (len <= 4 || isValidTag(tags[4]))
+        && (len <= 5 || isValidTag(tags[5]))
+        && (len <= 6 || isValidTag(tags[6]))
+        && (len <= 7 || isValidTag(tags[7]))
+        && (len <= 8 || isValidTag(tags[8]))
+        && (len <= 9 || isValidTag(tags[9]))
+        && (len <= 10 || isValidTag(tags[10]))
+        && (len <= 11 || isValidTag(tags[11]))
+        && (len <= 12 || isValidTag(tags[12]))
+        && (len <= 13 || isValidTag(tags[13]))
+        && (len <= 14 || isValidTag(tags[14]));
+    }
+
+    function isValidTagList(tags) {
+      return tags is list && isValidTagListItems(tags);
+    }
+
+    function isValidSubCard(subCard) {
+      return subCard is map
+        && subCard.keys().hasOnly(['label', 'lastFourDigits'])
+        && subCard.keys().hasAll(['label', 'lastFourDigits'])
+        && subCard.label is string
+        && subCard.label.size() >= 1
+        && subCard.label.size() <= 50
+        && subCard.lastFourDigits is string
+        && subCard.lastFourDigits.matches('^[0-9]{4}$');
+    }
+
+    function isValidSubCardList(subCards) {
+      return subCards is list
+        && subCards.size() <= 10
+        && (subCards.size() <= 0 || isValidSubCard(subCards[0]))
+        && (subCards.size() <= 1 || isValidSubCard(subCards[1]))
+        && (subCards.size() <= 2 || isValidSubCard(subCards[2]))
+        && (subCards.size() <= 3 || isValidSubCard(subCards[3]))
+        && (subCards.size() <= 4 || isValidSubCard(subCards[4]))
+        && (subCards.size() <= 5 || isValidSubCard(subCards[5]))
+        && (subCards.size() <= 6 || isValidSubCard(subCards[6]))
+        && (subCards.size() <= 7 || isValidSubCard(subCards[7]))
+        && (subCards.size() <= 8 || isValidSubCard(subCards[8]))
+        && (subCards.size() <= 9 || isValidSubCard(subCards[9]));
+    }
+
+    function isValidReceiptItem(item) {
+      return item is map
+        && item.keys().hasOnly(['name', 'quantityText', 'totalCents'])
+        && item.keys().hasAll(['name', 'quantityText', 'totalCents'])
+        && item.name is string
+        && item.name.size() >= 1
+        && item.name.size() <= 120
+        && item.quantityText is string
+        && item.quantityText.size() >= 0
+        && item.quantityText.size() <= 32
+        && isValidNonNegativeCents(item.totalCents);
+    }
+
+    // Limite de 80 itens com validacao estrutural nos primeiros 2 para garantir
+    // folga abaixo do limite de 1.000 expressoes CEL mesmo com 15 tags no maximo.
+    function isValidReceiptItemListEntries(items) {
+      let len = items.size();
+      return len <= 80
+        && (len <= 0 || isValidReceiptItem(items[0]))
+        && (len <= 1 || isValidReceiptItem(items[1]));
+    }
+
+    function isValidReceiptItemList(items) {
+      return items is list && isValidReceiptItemListEntries(items);
+    }
+
+    // ========================================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ========================================================================
+
+    function isValidHousehold(data) {
+      return hasOnlyAllowedFields([
+          'memberUids', 'memberEmails', 'memberNames', 'currency'
+        ])
+        && hasRequiredFields(['memberUids', 'memberEmails', 'currency'])
+        && isValidUidList(data.memberUids)
+        && isValidEmailList(data.memberEmails)
+        && (!('memberNames' in data)
+          || data.memberNames == null
+          || isValidMemberNames(data.memberNames, data.memberUids))
+        && data.currency == 'BRL';
+    }
+
+    function isValidAccount(data) {
+      return hasOnlyAllowedFields([
+          'name', 'institutionName', 'type', 'ownerUid', 'balanceCents',
+          'includeInRealBalance', 'source', 'pluggyItemId', 'pluggyAccountId',
+          'pluggyOwnerSlot', 'lastSyncedAt'
+        ])
+        && hasRequiredFields([
+          'name', 'institutionName', 'type', 'ownerUid', 'balanceCents',
+          'includeInRealBalance', 'source'
+        ])
+        && validStringLength('name', 1, 80)
+        && validStringLength('institutionName', 1, 80)
+        && data.type in ['CHECKING', 'SAVINGS', 'CASH']
+        && validStringLength('ownerUid', 1, 128)
+        && isValidCents(data.balanceCents)
+        && data.includeInRealBalance is bool
+        && data.source in ['MANUAL', 'PLUGGY']
+        && isNullableString('pluggyItemId', 1, 128)
+        && isNullableString('pluggyAccountId', 1, 128)
+        && isNullableEnum('pluggyOwnerSlot', ['CPF1', 'CPF2'])
+        && isNullableTimestamp('lastSyncedAt');
+    }
+
+    function isValidCreditCard(data) {
+      return hasOnlyAllowedFields([
+          'name', 'institutionName', 'lastFourDigits', 'subCards', 'ownerUid',
+          'closingDay', 'dueDay', 'limitCents', 'currentInvoiceId', 'source',
+          'pluggyItemId', 'pluggyAccountId', 'pluggyOwnerSlot', 'isActive',
+          'includeClosingDayAsOpen'
+        ])
+        && hasRequiredFields([
+          'name', 'institutionName', 'ownerUid', 'closingDay', 'dueDay',
+          'limitCents', 'source', 'isActive'
+        ])
+        && validStringLength('name', 1, 80)
+        && validStringLength('institutionName', 1, 80)
+        && isNullableFourDigits('lastFourDigits')
+        && (!('subCards' in data)
+          || data.subCards == null
+          || isValidSubCardList(data.subCards))
+        && validStringLength('ownerUid', 1, 128)
+        && data.closingDay is int && data.closingDay >= 1 && data.closingDay <= 31
+        && data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31
+        && isValidNonNegativeCents(data.limitCents)
+        && isNullableString('currentInvoiceId', 1, 128)
+        && data.source in ['MANUAL', 'PLUGGY']
+        && isNullableString('pluggyItemId', 1, 128)
+        && isNullableString('pluggyAccountId', 1, 128)
+        && isNullableEnum('pluggyOwnerSlot', ['CPF1', 'CPF2'])
+        && data.isActive is bool
+        && isNullableBool('includeClosingDayAsOpen');
+    }
+
+    function isValidInvoice(data) {
+      return hasOnlyAllowedFields([
+          'cardId', 'monthKey', 'closingDate', 'dueDate', 'totalCents',
+          'status', 'paidTransactionId', 'source'
+        ])
+        && hasRequiredFields([
+          'cardId', 'monthKey', 'closingDate', 'dueDate', 'totalCents', 'status'
+        ])
+        && validStringLength('cardId', 1, 128)
+        && data.monthKey is string
+        && data.monthKey.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && data.closingDate is timestamp
+        && data.dueDate is timestamp
+        && isValidNonNegativeCents(data.totalCents)
+        && data.status in ['OPEN', 'CLOSED', 'PAID']
+        && isNullableString('paidTransactionId', 1, 128)
+        && isNullableEnum('source', ['CALCULATED', 'PLUGGY']);
+    }
+
+    function isValidScheduledBill(data, householdId) {
+      return hasOnlyAllowedFields([
+          'title', 'direction', 'amountCents', 'dueDate', 'status', 'barcode',
+          'attachmentStoragePath', 'accountId', 'recurrenceRule',
+          'recurrenceGroupId', 'installmentNumber', 'installmentTotal',
+          'tags', 'createdByUid', 'paidAt', 'reconciledTransactionId'
+        ])
+        && hasRequiredFields([
+          'title', 'direction', 'amountCents', 'dueDate', 'status',
+          'recurrenceRule', 'tags', 'createdByUid'
+        ])
+        && validStringLength('title', 1, 120)
+        && data.direction in ['EXPENSE', 'INCOME']
+        && isValidNonNegativeCents(data.amountCents)
+        && data.dueDate is timestamp
+        && data.status in ['PLANNED', 'PAID', 'RECONCILED', 'SKIPPED']
+        && isNullableString('barcode', 0, 300)
+        && isValidStorageAttachmentPath('attachmentStoragePath', householdId)
+        && isNullableString('accountId', 1, 128)
+        && data.recurrenceRule in ['NONE', 'MONTHLY', 'INSTALLMENT']
+        && isNullableString('recurrenceGroupId', 1, 128)
+        && isNullableIntRange('installmentNumber', 1, 360)
+        && isNullableIntRange('installmentTotal', 1, 360)
+        && (data.recurrenceRule != 'INSTALLMENT'
+          || (('installmentNumber' in data) && data.installmentNumber != null
+            && ('installmentTotal' in data) && data.installmentTotal != null))
+        && (!('installmentNumber' in data)
+          || !('installmentTotal' in data)
+          || data.installmentNumber == null
+          || data.installmentTotal == null
+          || data.installmentNumber <= data.installmentTotal)
+        && isValidTagList(data.tags)
+        && validStringLength('createdByUid', 1, 128)
+        && isNullableTimestamp('paidAt')
+        && isNullableString('reconciledTransactionId', 1, 128);
+    }
+
+    function isValidTransaction(data, householdId) {
+      return hasOnlyAllowedFields([
+          'title', 'direction', 'paymentMethod', 'amountCents', 'date',
+          'accountId', 'cardId', 'subCardLastFour', 'invoiceId',
+          'scheduledBillId', 'attachmentStoragePath', 'tags', 'notes',
+          'createdByUid', 'source', 'pluggyTransactionId', 'createdAt'
+        ])
+        && hasRequiredFields([
+          'title', 'direction', 'paymentMethod', 'amountCents', 'date',
+          'tags', 'createdByUid', 'source', 'createdAt'
+        ])
+        && validStringLength('title', 1, 120)
+        && data.direction in ['EXPENSE', 'INCOME', 'TRANSFER']
+        && data.paymentMethod in ['DEBIT_PIX', 'CREDIT_CARD', 'CASH', 'BOLETO']
+        && isValidNonNegativeCents(data.amountCents)
+        && data.date is timestamp
+        && isNullableString('accountId', 1, 128)
+        && isNullableString('cardId', 1, 128)
+        && isNullableFourDigits('subCardLastFour')
+        && isNullableString('invoiceId', 1, 128)
+        && isNullableString('scheduledBillId', 1, 128)
+        && isValidStorageAttachmentPath('attachmentStoragePath', householdId)
+        && isValidTagList(data.tags)
+        && isNullableString('notes', 0, 500)
+        && validStringLength('createdByUid', 1, 128)
+        && data.source in ['MANUAL', 'PLUGGY', 'NOTIFICATION_AI']
+        && isNullableString('pluggyTransactionId', 1, 128)
+        && data.createdAt is timestamp
+        && data.createdAt <= request.time + duration.value(5, 'm');
+    }
+
+    function isValidGoal(data) {
+      return hasOnlyAllowedFields([
+          'title', 'targetCents', 'currentCents', 'linkedAccountId',
+          'deductFromFreeBalance', 'targetDate', 'isCompleted'
+        ])
+        && hasRequiredFields([
+          'title', 'targetCents', 'currentCents', 'deductFromFreeBalance',
+          'isCompleted'
+        ])
+        && validStringLength('title', 1, 100)
+        && data.targetCents is int
+        && data.targetCents > 0
+        && data.targetCents <= 100000000000
+        && isValidNonNegativeCents(data.currentCents)
+        && isNullableString('linkedAccountId', 1, 128)
+        && data.deductFromFreeBalance is bool
+        && isNullableTimestamp('targetDate')
+        && data.isCompleted is bool;
+    }
+
+    function isValidPersonalDebt(data) {
+      return hasOnlyAllowedFields([
+          'personName', 'title', 'direction', 'amountCents', 'settledCents',
+          'expectedDate', 'status', 'tags', 'notes', 'linkedTransactionId',
+          'createdByUid', 'createdAt'
+        ])
+        && hasRequiredFields([
+          'personName', 'title', 'direction', 'amountCents', 'settledCents',
+          'status', 'tags', 'createdByUid', 'createdAt'
+        ])
+        && validStringLength('personName', 1, 80)
+        && validStringLength('title', 1, 120)
+        && data.direction in ['RECEIVABLE', 'PAYABLE']
+        && data.amountCents is int
+        && data.amountCents > 0
+        && data.amountCents <= 100000000000
+        && data.settledCents is int
+        && data.settledCents >= 0
+        && data.settledCents <= data.amountCents
+        && isNullableTimestamp('expectedDate')
+        && data.status in ['OPEN', 'SETTLED']
+        && isValidTagList(data.tags)
+        && isNullableString('notes', 0, 300)
+        && isNullableString('linkedTransactionId', 1, 128)
+        && validStringLength('createdByUid', 1, 128)
+        && data.createdAt is timestamp
+        && data.createdAt <= request.time + duration.value(5, 'm');
+    }
+
+    function isValidDebtPerson(data) {
+      return hasOnlyAllowedFields([
+          'name', 'notes', 'createdByUid', 'createdAt'
+        ])
+        && hasRequiredFields([
+          'name', 'createdByUid', 'createdAt'
+        ])
+        && validStringLength('name', 1, 80)
+        && isNullableString('notes', 0, 200)
+        && validStringLength('createdByUid', 1, 128)
+        && data.createdAt is timestamp
+        && data.createdAt <= request.time + duration.value(5, 'm');
+    }
+
+    function isValidFiscalReceipt(data) {
+      return hasOnlyAllowedFields([
+          'accessKey', 'sourceType', 'rawQrContent', 'merchantName',
+          'merchantCnpj', 'issueDate', 'totalCents', 'itemsCount', 'items',
+          'linkedTransactionId', 'tags', 'createdByUid', 'createdAt'
+        ])
+        && hasRequiredFields([
+          'sourceType', 'rawQrContent', 'merchantName', 'issueDate',
+          'totalCents', 'itemsCount', 'items', 'tags', 'createdByUid',
+          'createdAt'
+        ])
+        && (!('accessKey' in data) || data.accessKey == null || isStrLen(data.accessKey, 1, 64))
+        && data.sourceType in ['NFCE', 'SAT', 'MANUAL_LINK']
+        && isStrLen(data.rawQrContent, 1, 1000)
+        && isStrLen(data.merchantName, 1, 120)
+        && (!('merchantCnpj' in data) || data.merchantCnpj == null || isStrLen(data.merchantCnpj, 1, 20))
+        && data.issueDate is timestamp
+        && data.totalCents is int
+        && data.totalCents > 0
+        && data.totalCents <= 100000000000
+        && data.itemsCount is int
+        && data.itemsCount >= 0
+        && data.itemsCount <= 500
+        && isValidReceiptItemList(data.items)
+        && (!('linkedTransactionId' in data) || data.linkedTransactionId == null || isStrLen(data.linkedTransactionId, 1, 128))
+        && isValidTagList(data.tags)
+        && isStrLen(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.createdAt <= request.time + duration.value(5, 'm');
+    }
+
+    // ========================================================================
+    // Collection Rules
+    // ========================================================================
+
+    match /households/{householdId} {
+      // Documento raiz / settings do casal
+      allow read: if isCoupleMember();
+      allow create, update: if isCoupleMember()
+        && isValidDocId(householdId)
+        && isValidHousehold(request.resource.data);
+      allow delete: if false;
+
+      // Contas bancarias (corrente, poupanca, carteira)
+      match /accounts/{accountId} {
+        allow read: if isCoupleMember();
+        allow create, update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(accountId)
+          && isValidAccount(request.resource.data);
+        allow delete: if isCoupleMember();
+      }
+
+      // Cartoes de credito e subcartoes
+      match /creditCards/{cardId} {
+        allow read: if isCoupleMember();
+        allow create, update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(cardId)
+          && isValidCreditCard(request.resource.data);
+        allow delete: if isCoupleMember();
+      }
+
+      // Faturas mensais por cartao
+      match /invoices/{invoiceId} {
+        allow read: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(invoiceId)
+          && isValidInvoice(request.resource.data);
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(invoiceId)
+          && isValidInvoice(request.resource.data)
+          && areImmutableFieldsUnchanged(['cardId', 'monthKey']);
+        allow delete: if isCoupleMember();
+      }
+
+      // Boletos, contas fixas e receitas previstas
+      match /scheduledBills/{billId} {
+        allow read: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(billId)
+          && isValidScheduledBill(request.resource.data, householdId)
+          && isCreatedByAuthUser();
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(billId)
+          && isValidScheduledBill(request.resource.data, householdId)
+          && isCreatedByNotModified();
+        allow delete: if isCoupleMember();
+      }
+
+      // Transacoes reais (a vista, boleto pago, credito)
+      match /transactions/{txId} {
+        allow read: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(txId)
+          && isValidTransaction(request.resource.data, householdId)
+          && isCreatedByAuthUser();
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(txId)
+          && isValidTransaction(request.resource.data, householdId)
+          && areImmutableFieldsUnchanged(['createdByUid', 'createdAt']);
+        allow delete: if isCoupleMember();
+      }
+
+      // Metas e reservas do casal
+      match /goals/{goalId} {
+        allow read: if isCoupleMember();
+        allow create, update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(goalId)
+          && isValidGoal(request.resource.data);
+        allow delete: if isCoupleMember();
+      }
+
+      // Acertos pessoais (valores a receber / pagar com terceiros)
+      match /personalDebts/{debtId} {
+        allow read, delete: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(debtId)
+          && isValidPersonalDebt(request.resource.data)
+          && isCreatedByAuthUser();
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(debtId)
+          && isValidPersonalDebt(request.resource.data)
+          && isCreatedByNotModified()
+          && areImmutableFieldsUnchanged(['createdAt']);
+      }
+
+      // Pessoas cadastradas na aba de Acertos
+      match /debtPeople/{personId} {
+        allow read, delete: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(personId)
+          && isValidDebtPerson(request.resource.data)
+          && isCreatedByAuthUser();
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(personId)
+          && isValidDebtPerson(request.resource.data)
+          && isCreatedByNotModified()
+          && areImmutableFieldsUnchanged(['createdAt']);
+      }
+
+      // Notas fiscais e cupons enriquecidos via QR Code
+      match /fiscalReceipts/{receiptId} {
+        allow read, delete: if isCoupleMember();
+        allow create: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(receiptId)
+          && isValidFiscalReceipt(request.resource.data)
+          && isCreatedByAuthUser();
+        allow update: if isCoupleMember()
+          && isValidDocId(householdId)
+          && isValidDocId(receiptId)
+          && isValidFiscalReceipt(request.resource.data)
+          && isCreatedByNotModified()
+          && areImmutableFieldsUnchanged(['createdAt']);
+      }
+
+      // Status do Open Finance (Meu Pluggy: CPF1 / CPF2)
+      // Cliente Android apenas le; Cloud Functions escrevem via Admin SDK.
+      match /syncStatus/{slot} {
+        allow read: if isCoupleMember();
+        allow write: if false;
+      }
+    }
+
+    // Negar qualquer outro acesso por padrao
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

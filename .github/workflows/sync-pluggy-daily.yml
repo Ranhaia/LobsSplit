@@ -1,0 +1,49 @@
+name: Sync Meu Pluggy (Diário)
+
+on:
+  schedule:
+    # Roda todos os dias às 09:00 UTC (06:00 BRT) quando ENABLE_PLUGGY_SYNC == 'true'
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    if: ${{ vars.ENABLE_PLUGGY_SYNC == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sync-pluggy
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: sync-pluggy/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Sincronizar Meu Pluggy -> Firestore
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          PLUGGY_CPF1_CLIENT_ID: ${{ secrets.PLUGGY_CPF1_CLIENT_ID }}
+          PLUGGY_CPF1_CLIENT_SECRET: ${{ secrets.PLUGGY_CPF1_CLIENT_SECRET }}
+          PLUGGY_CPF1_ITEM_IDS: ${{ secrets.PLUGGY_CPF1_ITEM_IDS }}
+          PLUGGY_CPF1_OWNER_UID: ${{ secrets.PLUGGY_CPF1_OWNER_UID }}
+          PLUGGY_CPF2_CLIENT_ID: ${{ secrets.PLUGGY_CPF2_CLIENT_ID }}
+          PLUGGY_CPF2_CLIENT_SECRET: ${{ secrets.PLUGGY_CPF2_CLIENT_SECRET }}
+          PLUGGY_CPF2_ITEM_IDS: ${{ secrets.PLUGGY_CPF2_ITEM_IDS }}
+          PLUGGY_CPF2_OWNER_UID: ${{ secrets.PLUGGY_CPF2_OWNER_UID }}
+          LOBSSPLIT_HOUSEHOLD_ID: ${{ vars.LOBSSPLIT_HOUSEHOLD_ID || 'default_couple' }}
+          PLUGGY_LOOKBACK_DAYS: ${{ vars.PLUGGY_LOOKBACK_DAYS || '95' }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_JSON não configurado. Configure os Secrets conforme sync-pluggy/README.md para habilitar a sincronização."
+            exit 0
+          fi
+          npm run sync

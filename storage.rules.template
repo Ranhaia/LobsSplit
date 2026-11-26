@@ -1,0 +1,33 @@
+rules_version = '2';
+
+// Template versionado do Firebase Storage Rules.
+// Gere o arquivo local `storage.rules` (NUNCA commitar no Git) executando:
+//   node scripts/setup-couple.mjs
+// Depois implante com: npx -y firebase-tools@latest deploy --only storage
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isCoupleMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          "{{COUPLE_EMAIL_1}}",
+          "{{COUPLE_EMAIL_2}}"
+        ];
+    }
+
+    match /households/{householdId}/attachments/{allPaths=**} {
+      allow read: if isCoupleMember();
+      allow write: if isCoupleMember()
+        && request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

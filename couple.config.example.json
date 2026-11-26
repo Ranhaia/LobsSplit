@@ -1,0 +1,8 @@
+{
+  "firebaseProjectId": "SEU_FIREBASE_PROJECT_ID",
+  "coupleEmails": [
+    "conjuge1@exemplo.com",
+    "conjuge2@exemplo.com"
+  ],
+  "householdId": "default_couple"
+}

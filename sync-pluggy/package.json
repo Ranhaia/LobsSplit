@@ -1,0 +1,14 @@
+{
+  "name": "lobssplit-sync-pluggy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sincronizador diário Open Finance (Meu Pluggy) -> Cloud Firestore para o LobsSplit",
+  "scripts": {
+    "sync": "node src/sync.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0"
+  }
+}
