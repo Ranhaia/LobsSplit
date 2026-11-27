@@ -1,5 +1,8 @@
 package com.lobslab.lobssplit.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -177,29 +180,42 @@ private fun AuthenticatedContent(
     val context = LocalContext.current
     var showAiAssistantSheet by remember { mutableStateOf(false) }
     var cardsSubTab by remember { mutableStateOf(CardsSubTab.CARDS) }
+    var isScannerActive by remember { mutableStateOf(false) }
 
     val launchQrScanner: () -> Unit = {
-        val options = GmsBarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .enableAutoZoom()
-            .build()
-        GmsBarcodeScanning.getClient(context, options)
-            .startScan()
-            .addOnSuccessListener { barcode ->
-                val raw = barcode.rawValue
-                if (!raw.isNullOrBlank()) {
-                    viewModel.processScannedReceiptQr(raw)
-                } else {
+        if (!isScannerActive) {
+            isScannerActive = true
+            // Não usar enableAutoZoom(): em aparelhos multi-lente (ex: Galaxy S23/S24),
+            // o auto-zoom do ML Kit dispara alternância contínua entre lentes wide/tele/macro
+            // e impede o foco no QR Code.
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            val scannerContext = context.findActivity() ?: context
+            GmsBarcodeScanning.getClient(scannerContext, options)
+                .startScan()
+                .addOnSuccessListener { barcode ->
+                    isScannerActive = false
+                    val raw = barcode.rawValue?.takeIf { it.isNotBlank() }
+                        ?: barcode.url?.url?.takeIf { it.isNotBlank() }
+                        ?: barcode.displayValue?.takeIf { it.isNotBlank() }
+                    if (!raw.isNullOrBlank()) {
+                        viewModel.processScannedReceiptQr(raw.trim())
+                    } else {
+                        viewModel.openManualReceiptEntry()
+                    }
+                }
+                .addOnCanceledListener {
+                    isScannerActive = false
+                }
+                .addOnFailureListener {
+                    isScannerActive = false
                     viewModel.openManualReceiptEntry()
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Scanner indisponível; cole o link ou chave da nota.")
+                    }
                 }
-            }
-            .addOnCanceledListener {}
-            .addOnFailureListener {
-                viewModel.openManualReceiptEntry()
-                scope.launch {
-                    snackbarHostState.showSnackbar("Scanner indisponível; cole o link ou chave da nota.")
-                }
-            }
+        }
     }
 
     val pillTabs = remember {
@@ -571,4 +587,10 @@ private fun AppLoadingScreen() {
             )
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

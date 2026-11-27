@@ -1,5 +1,6 @@
 package com.lobslab.lobssplit.ui.components
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
@@ -308,12 +310,44 @@ fun ReceiptReviewSheet(
                     color = LobsTheme.colors.warningContainer,
                     border = BorderStroke(RdsShapes.BorderWidth, LobsTheme.colors.warning.copy(alpha = 0.35f))
                 ) {
-                    Text(
-                        text = draft.enrichmentNote,
-                        style = LobsTextStyles.CaptionMeta,
-                        color = LobsTheme.colors.warning,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = draft.enrichmentNote,
+                            style = LobsTextStyles.CaptionMeta,
+                            color = LobsTheme.colors.warning
+                        )
+                        val openableUrl = draft.consultationUrl?.takeIf {
+                            it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true)
+                        }
+                        if (openableUrl != null) {
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(openableUrl))
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInBrowser,
+                                    contentDescription = null,
+                                    tint = LobsTheme.colors.warning,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = " Abrir nota no navegador",
+                                    style = LobsTextStyles.CaptionMeta,
+                                    color = LobsTheme.colors.warning
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

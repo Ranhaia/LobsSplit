@@ -50,6 +50,15 @@ object FiscalReceiptParser {
         "imagemcaptcha"
     )
 
+    private val wafBlockMarkers = listOf(
+        "bloqueia acessos provenientes desses endereços ip",
+        "bloqueia acessos",
+        "catálogos internacionais",
+        "catalogos internacionais",
+        "the requested url was rejected",
+        "número de id é:"
+    )
+
     fun parseQrCode(raw: String): ParsedReceiptDraft {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
@@ -62,8 +71,11 @@ object FiscalReceiptParser {
 
         val normalizedSat = trimmed.removePrefix("CFe").removePrefix("cfe")
         val satParts = normalizedSat.split("|")
-        val isHttpUrl = trimmed.startsWith("http://", ignoreCase = true) ||
+        val hasHttpScheme = trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
+        val looksLikeSchemelessUrl = !hasHttpScheme &&
+            (trimmed.startsWith("www.", ignoreCase = true) || trimmed.contains(".gov.br/", ignoreCase = true))
+        val isHttpUrl = hasHttpScheme || looksLikeSchemelessUrl
 
         if (!isHttpUrl && satParts.size >= 3 && satParts[0].matches(Regex("\\d{44}"))) {
             val accessKey = satParts[0]
@@ -90,7 +102,11 @@ object FiscalReceiptParser {
 
         val accessKey = extractAccessKeyFromText(trimmed)
         val cnpj = accessKey?.let(::extractFormattedCnpjFromKey)
-        val consultationUrl = if (isHttpUrl) trimmed else null
+        val consultationUrl = when {
+            hasHttpScheme -> trimmed
+            looksLikeSchemelessUrl -> "https://$trimmed"
+            else -> null
+        }
         val urlTotalCents = extractUrlTotalCents(trimmed)
         val issueDate = extractUrlDate(trimmed) ?: accessKey?.let(::extractDateFallbackFromKey)
 
@@ -117,7 +133,12 @@ object FiscalReceiptParser {
         val lowerHtml = html.lowercase()
         if (captchaMarkers.any { lowerHtml.contains(it) }) {
             return baseDraft.copy(
-                enrichmentNote = "Portal da SEFAZ pediu verificação humana; revise os dados manualmente."
+                enrichmentNote = "Portal da SEFAZ pediu verificação humana; abra no navegador ou preencha os dados manualmente."
+            )
+        }
+        if (wafBlockMarkers.any { lowerHtml.contains(it) }) {
+            return baseDraft.copy(
+                enrichmentNote = "A SEFAZ bloqueou o acesso desta rede/IP (comum no Wi-Fi residencial com a SEFAZ-RJ). Tente usar 4G/5G, abrir no navegador ou tirar foto do cupom."
             )
         }
 
@@ -125,12 +146,23 @@ object FiscalReceiptParser {
 
         val merchantName = listOfNotNull(
             doc.selectFirst(".txtTopo")?.text(),
-            doc.selectFirst("#u20")?.text(),
+            doc.selectFirst("[id$=u20]")?.text(),
             doc.selectFirst("div.txtCenter .txtTopo")?.text(),
-            doc.selectFirst(".NFCo_Estab")?.text()
+            doc.selectFirst(".NFCo_Estab")?.text(),
+            doc.selectFirst("[id$=lblRazaoSocial]")?.text(),
+            doc.selectFirst(".razaoSocial")?.text(),
+            doc.selectFirst("table thead th h4")?.text(),
+            doc.selectFirst("h4.text-center b")?.text(),
+            doc.selectFirst("h4.text-center")?.text()
         )
             .map { it.replace(Regex("\\s+"), " ").trim() }
-            .firstOrNull { it.isNotEmpty() && !it.startsWith("CNPJ", ignoreCase = true) }
+            .firstOrNull { candidate ->
+                candidate.isNotEmpty() &&
+                    !candidate.startsWith("CNPJ", ignoreCase = true) &&
+                    !candidate.startsWith("DANFE", ignoreCase = true) &&
+                    !candidate.startsWith("DOCUMENTO AUXILIAR", ignoreCase = true) &&
+                    !candidate.startsWith("CONSULTA", ignoreCase = true)
+            }
             ?.take(120)
             ?: baseDraft.merchantName
 
@@ -139,7 +171,11 @@ object FiscalReceiptParser {
             ?: cnpjDigitsRegex.find(fullText)?.groupValues?.get(1)?.let { formatCnpjDigits(it) }
             ?: baseDraft.merchantCnpj
 
-        val emissionText = doc.select("#infos, .ui-collapsible-content, ul[data-role=listview]")
+        val resolvedMerchantName = merchantName
+            ?: extractMerchantFromBodyText(fullText)
+            ?: baseDraft.merchantName
+
+        val emissionText = doc.select("[id$=infos], .ui-collapsible-content, ul[data-role=listview], #collapse4, .panel-body")
             .text()
             .ifBlank { fullText }
         val emissionIdx = emissionText.indexOf("Emiss", ignoreCase = true)
@@ -154,8 +190,9 @@ object FiscalReceiptParser {
 
         val rawTotalText = listOfNotNull(
             doc.selectFirst("span.totalNumb.txtMax")?.text(),
-            doc.selectFirst("#linhaTotal .totalNumb")?.text(),
-            doc.selectFirst("#totalNota .totalNumb")?.text()
+            doc.selectFirst("[id$=linhaTotal] .totalNumb")?.text(),
+            doc.selectFirst("[id$=totalNota] .totalNumb")?.text(),
+            doc.selectFirst("[id$=lblValorTotal]")?.text()
         ).firstOrNull { it.isNotBlank() }
 
         val parsedTotalCents = rawTotalText?.let(CurrencyFormatter::parseBrlInputToCents)
@@ -163,7 +200,7 @@ object FiscalReceiptParser {
             ?: baseDraft.totalCents
 
         val items = mutableListOf<ReceiptLineItem>()
-        for (row in doc.select("#tabResult tr, table.table tr")) {
+        for (row in doc.select("[id$=tabResult] tr, table.table tr, [id$=myTable] tr, [id$=tbItens] tr")) {
             if (items.size >= 80) break
             val titleEl = row.selectFirst(".txtTit, .txtTit2, .txtTitProd") ?: continue
             val name = titleEl.text().replace(Regex("\\s+"), " ").trim().take(120)
@@ -192,20 +229,79 @@ object FiscalReceiptParser {
             )
         }
 
+        // Fallback estrutural para portais sem classes .txtTit (ex: SEFAZ-MG #myTable / Bootstrap table)
+        if (items.isEmpty()) {
+            val brlMoneyRegex = Regex("(?:R\\$\\s*)?(\\d{1,6}(?:\\.\\d{3})*,\\d{2})")
+            for (row in doc.select("#myTable tr, table.table tbody tr, table#tbItens tr")) {
+                if (items.size >= 80) break
+                val cells = row.select("td")
+                if (cells.size < 3) continue
+
+                val rawName = (cells[0].selectFirst("h7, strong, b")?.text() ?: cells[0].text())
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (rawName.isEmpty() ||
+                    rawName.startsWith("Descri", ignoreCase = true) ||
+                    rawName.startsWith("Produto", ignoreCase = true) ||
+                    rawName.startsWith("Código", ignoreCase = true) ||
+                    rawName.startsWith("Codigo", ignoreCase = true)
+                ) {
+                    continue
+                }
+
+                val qtyCellText = cells.drop(1).dropLast(1)
+                    .map { it.text().replace(Regex("\\s+"), " ").trim() }
+                    .firstOrNull { it.contains("Qtde", ignoreCase = true) || it.matches(Regex("[0-9.,]+\\s*[A-Za-z]{0,4}")) }
+                    ?.replace(Regex("Qtde\\.?\\s*(?:total\\s*de\\s*itens)?\\s*:?", RegexOption.IGNORE_CASE), "")
+                    ?.trim()
+                    ?.take(32)
+                    ?.ifEmpty { "1" }
+                    ?: "1"
+
+                val priceMatch = cells.asReversed()
+                    .firstNotNullOfOrNull { cell -> brlMoneyRegex.find(cell.text()) }
+                val itemTotalCents = priceMatch?.groupValues?.get(1)
+                    ?.let(CurrencyFormatter::parseBrlInputToCents)
+                    ?: continue
+
+                items.add(
+                    ReceiptLineItem(
+                        name = rawName.take(120),
+                        quantityText = qtyCellText,
+                        totalCents = itemTotalCents
+                    )
+                )
+            }
+        }
+
+        // Fallback textual para DANFE NFC-e (XSLT 2.07 / SEFAZ-RJ) caso as classes CSS variem
+        if (items.isEmpty()) {
+            items.addAll(extractItemsFromDanfeText(fullText))
+        }
+
         val itemsSum = items.sumOf { it.totalCents }
         val effectiveTotalCents = parsedTotalCents?.takeIf { it > 0L }
             ?: itemsSum.takeIf { it > 0L }
 
         val note = when {
-            items.isEmpty() && merchantName == null ->
-                "Portal da SEFAZ não retornou os itens neste formato; complete os campos abaixo."
+            items.isEmpty() && resolvedMerchantName == null -> {
+                val snippet = fullText
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(100)
+                if (snippet.isBlank()) {
+                    "Portal da SEFAZ retornou página em branco; abra no navegador ou tire foto do cupom."
+                } else {
+                    "Portal da SEFAZ não retornou os itens neste formato (retorno: \"$snippet\")."
+                }
+            }
             items.isEmpty() ->
                 "Dados básicos lidos; itens detalhados indisponíveis neste portal."
             else -> null
         }
 
         return baseDraft.copy(
-            merchantName = merchantName,
+            merchantName = resolvedMerchantName,
             merchantCnpj = parsedCnpj,
             issueDate = parsedDate,
             totalCents = effectiveTotalCents,
@@ -258,7 +354,8 @@ object FiscalReceiptParser {
         }
         val pipeMatch = Regex("[?&]p=([^&]+)", RegexOption.IGNORE_CASE).find(url)
         if (pipeMatch != null) {
-            val parts = pipeMatch.groupValues[1].split("|")
+            val decoded = pipeMatch.groupValues[1].replace("%7C", "|", ignoreCase = true)
+            val parts = decoded.split("|")
             if (parts.size >= 6) {
                 val candidate = parts[4]
                 if (candidate.contains(".") || candidate.contains(",")) {
@@ -309,10 +406,58 @@ object FiscalReceiptParser {
     }
 
     private fun extractTotalFromBodyText(text: String): Long? {
-        val match = Regex(
-            "(?:Valor a pagar|Valor total)\\s*R\\$\\s*:?\\s*([\\d.,]+)",
+        val paidMatch = Regex(
+            "(?:Valor a pagar|Valor pago)\\s*(?:R\\$)?\\s*:?\\s*(?:R\\$)?\\s*([\\d.,]+)",
             RegexOption.IGNORE_CASE
-        ).find(text) ?: return null
-        return CurrencyFormatter.parseBrlInputToCents(match.groupValues[1])
+        ).findAll(text).lastOrNull()
+        if (paidMatch != null) {
+            CurrencyFormatter.parseBrlInputToCents(paidMatch.groupValues[1])?.let { return it }
+        }
+        val totalMatch = Regex(
+            "Valor total\\s*(?:R\\$)?\\s*:?\\s*(?:R\\$)?\\s*([\\d.,]+)",
+            RegexOption.IGNORE_CASE
+        ).findAll(text).lastOrNull() ?: return null
+        return CurrencyFormatter.parseBrlInputToCents(totalMatch.groupValues[1])
+    }
+
+    private fun extractMerchantFromBodyText(text: String): String? {
+        val cnpjIdx = text.indexOf("CNPJ", ignoreCase = true)
+        if (cnpjIdx <= 0) return null
+        val beforeCnpj = text.substring(0, cnpjIdx).trim()
+        val headerMatch = Regex("CONSUMIDOR\\s+ELETR[ÔO]NICA", RegexOption.IGNORE_CASE)
+            .findAll(beforeCnpj)
+            .lastOrNull()
+        val afterDanfeHeader = if (headerMatch != null) {
+            beforeCnpj.substring(headerMatch.range.last + 1)
+        } else {
+            beforeCnpj
+        }
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (afterDanfeHeader.length !in 3..120) return null
+        if (afterDanfeHeader.startsWith("NFC", ignoreCase = true)) return null
+        return afterDanfeHeader
+    }
+
+    private fun extractItemsFromDanfeText(text: String): List<ReceiptLineItem> {
+        val itemRegex = Regex(
+            "([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9\\s./%+\\-]{1,100}?)\\s*\\(C[óo]digo:\\s*[^)]+\\)\\s*Qtde\\.?\\s*:?\\s*([0-9.,]+).*?Vl\\.\\s*Total\\s*([0-9.,]+)",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val results = mutableListOf<ReceiptLineItem>()
+        for (match in itemRegex.findAll(text)) {
+            if (results.size >= 80) break
+            val rawName = match.groupValues[1]
+                .substringAfterLast("Filtrar itens...", match.groupValues[1])
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(120)
+            val qty = match.groupValues[2].trim().ifEmpty { "1" }.take(32)
+            val cents = CurrencyFormatter.parseBrlInputToCents(match.groupValues[3]) ?: continue
+            if (rawName.isNotEmpty()) {
+                results.add(ReceiptLineItem(name = rawName, quantityText = qty, totalCents = cents))
+            }
+        }
+        return results
     }
 }
